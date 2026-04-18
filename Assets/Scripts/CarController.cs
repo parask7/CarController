@@ -2,173 +2,123 @@ using UnityEngine;
 
 public class CarController : MonoBehaviour
 {
-    // =========================
-    // WHEEL COLLIDERS (Physics)
-    // =========================
-    public WheelCollider frontRightWheelCollider;
-    public WheelCollider backRightWheelCollider;
-    public WheelCollider frontLeftWheelCollider;
-    public WheelCollider backLeftWheelCollider;
+    [Header("Car Properties")]
+    public float motorTorque = 2000f;
+    public float brakeTorque = 2000f;
+    public float maxSpeed = 105 / 3.6f;
+    public float steeringRange = 30f;
+    public float steeringRangeAtMaxSpeed = 10f;
+    public float centreOfGravityOffset = -1f;
+    public float steeringSmoothness = 10f;
 
-    // =========================
-    // WHEEL TRANSFORMS (Visuals)
-    // =========================
-    public Transform frontRightWheelTransform;
-    public Transform frontLeftWheelTransform;
-    public Transform backRightWheelTransform;
-    public Transform backLeftWheelTransform;
+    private WheelControl[] wheels;
+    private Rigidbody rigidBody;
 
-    // =========================
-    // CAR SETTINGS
-    // =========================
-    public float motorForce = 1500f;
-    public float maxSteeringAngle = 30f;
-    public float maxSpeed = 20f;
-    public float brakeForce = 3000f;
-    public float steeringSmoothness = 5f;
-    public float downforce = 50f;
+    private CarInputActions carControls;
 
-    public Transform carCenterOfMassTransform;
-    private Rigidbody rb;
-
-    // =========================
-    // INPUT VALUES
-    // =========================
-    private float verticalInput;
-    private float horizontalInput;
-
-    // Steering smoothing
-    private float currentSteeringAngle;
-
-    private void Start()
+    void Awake()
     {
-        // Ensure Rigidbody is assigned
-        rb = GetComponent<Rigidbody>();
-
-        if (rb != null && carCenterOfMassTransform != null)
-        {
-            rb.centerOfMass = carCenterOfMassTransform.localPosition;
-        }
+        carControls = new CarInputActions();
     }
 
-    // =========================
-    // UPDATE INPUT (Frame-based)
-    // =========================
-    void Update()
+    void OnEnable()
     {
-        GetInput();
+        carControls.Enable();
     }
 
-    // =========================
-    // PHYSICS UPDATE
-    // =========================
+    void OnDisable()
+    {
+        carControls.Disable();
+    }
+
+    void Start()
+    {
+        rigidBody = GetComponent<Rigidbody>();
+
+        // Improve stability
+        Vector3 centerOfMass = rigidBody.centerOfMass;
+        centerOfMass.y += centreOfGravityOffset;
+        rigidBody.centerOfMass = centerOfMass;
+
+        wheels = GetComponentsInChildren<WheelControl>();
+    }
+
     void FixedUpdate()
     {
-        ApplyMotorForce();
-        ApplySteering();
-        ApplyBrake();
-        ApplyDownforce();
-        UpdateWheels();
-    }
+        Vector2 inputVector = carControls.Car.Movement.ReadValue<Vector2>();
+        float hInput = inputVector.x;
 
-    // =========================
-    // GET PLAYER INPUT
-    // =========================
-    void GetInput()
-    {
-        verticalInput = Input.GetAxis("Vertical");
-        horizontalInput = Input.GetAxis("Horizontal");
-    }
-
-    // =========================
-    // APPLY MOTOR FORCE
-    // =========================
-    void ApplyMotorForce()
-    {
-        if (rb.linearVelocity.magnitude < maxSpeed)
+        // ✅ FIX 1: Remove small input noise
+        if (Mathf.Abs(hInput) < 0.05f)
         {
-            float torque = motorForce * verticalInput;
-
-            frontLeftWheelCollider.motorTorque = torque;
-            frontRightWheelCollider.motorTorque = torque;
+            hInput = 0f;
         }
-        else
+
+        // Speed calculation
+        float forwardSpeed = Vector3.Dot(transform.forward, rigidBody.linearVelocity);
+        float speedFactor = Mathf.InverseLerp(0, maxSpeed, Mathf.Abs(forwardSpeed));
+
+        float currentMotorTorque = Mathf.Lerp(motorTorque, 0, speedFactor);
+        float currentSteerRange = Mathf.Lerp(steeringRange, steeringRangeAtMaxSpeed, speedFactor);
+
+        foreach (var wheel in wheels)
         {
-            frontLeftWheelCollider.motorTorque = 0f;
-            frontRightWheelCollider.motorTorque = 0f;
-        }
-    }
+            // ✅ Steering logic (fixed)
+            if (wheel.steerable)
+            {
+                float targetAngle = hInput * currentSteerRange;
 
-    // =========================
-    // APPLY STEERING (SMOOTH)
-    // =========================
-    void ApplySteering()
-    {
-        float targetAngle = maxSteeringAngle * horizontalInput;
+                float newAngle = Mathf.Lerp(
+                    wheel.WheelCollider.steerAngle,
+                    targetAngle,
+                    Time.fixedDeltaTime * steeringSmoothness
+                );
 
-        currentSteeringAngle = Mathf.Lerp(
-            currentSteeringAngle,
-            targetAngle,
-            steeringSmoothness * Time.deltaTime
-        );
+                // ✅ FIX 2: Snap to zero to prevent drifting
+                if (hInput == 0f)
+                {
+                    Vector3 currentEuler = rigidBody.rotation.eulerAngles;
 
-        frontLeftWheelCollider.steerAngle = currentSteeringAngle;
-        frontRightWheelCollider.steerAngle = currentSteeringAngle;
-    }
+                    float newY = Mathf.LerpAngle(
+                        currentEuler.y,
+                        0f,
+                        Time.fixedDeltaTime * 2f
+                    );
 
-    // =========================
-    // APPLY BRAKING
-    // =========================
-    void ApplyBrake()
-    {
-        float brake = Input.GetKey(KeyCode.Space) ? brakeForce : 0f;
+                    Quaternion targetRotation = Quaternion.Euler(
+                        currentEuler.x,
+                        newY,
+                        currentEuler.z
+                    );
 
-        frontLeftWheelCollider.brakeTorque = brake;
-        frontRightWheelCollider.brakeTorque = brake;
-        backLeftWheelCollider.brakeTorque = brake;
-        backRightWheelCollider.brakeTorque = brake;
-    }
+                    rigidBody.MoveRotation(targetRotation);
+                }
 
-    // =========================
-    // APPLY DOWNFORCE
-    // =========================
-    void ApplyDownforce()
-    {
-        rb.AddForce(-transform.up * downforce * rb.linearVelocity.magnitude);
-    }
+                wheel.WheelCollider.steerAngle = newAngle;
+            }
 
-    // =========================
-    // UPDATE WHEEL VISUALS
-    // =========================
-    void UpdateWheels()
-    {
-        UpdateSingleWheel(frontRightWheelCollider, frontRightWheelTransform);
-        UpdateSingleWheel(frontLeftWheelCollider, frontLeftWheelTransform);
-        UpdateSingleWheel(backRightWheelCollider, backRightWheelTransform);
-        UpdateSingleWheel(backLeftWheelCollider, backLeftWheelTransform);
-    }
+            // ✅ Auto forward movement
+            if (wheel.motorized)
+            {
+                if (Mathf.Abs(forwardSpeed) < maxSpeed)
+                {
+                    wheel.WheelCollider.motorTorque = currentMotorTorque;
+                }
+                else
+                {
+                    wheel.WheelCollider.motorTorque = 0;
+                }
+            }
 
-    void UpdateSingleWheel(WheelCollider collider, Transform transform)
-    {
-        if (collider == null || transform == null) return;
-
-        Vector3 position;
-        Quaternion rotation;
-
-        collider.GetWorldPose(out position, out rotation);
-
-        transform.position = position;
-        transform.rotation = rotation;
-    }
-
-    // =========================
-    // DEBUG INFO (Speed Display)
-    // =========================
-    void OnGUI()
-    {
-        if (rb != null)
-        {
-            GUI.Label(new Rect(10, 10, 200, 20), "Speed: " + rb.linearVelocity.magnitude.ToString("F2"));
+            // ✅ Speed limiter brake
+            if (Mathf.Abs(forwardSpeed) > maxSpeed)
+            {
+                wheel.WheelCollider.brakeTorque = brakeTorque * 0.5f;
+            }
+            else
+            {
+                wheel.WheelCollider.brakeTorque = 0;
+            }
         }
     }
 }

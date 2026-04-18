@@ -8,14 +8,17 @@ public class EndlessCity : MonoBehaviour
 
     void Update()
     {
-        // Check THIS city only
-        if (playerCar.position.z > transform.position.z + cityLength / 2f + 10f)
+        if (playerCar != null)
         {
-            transform.position = new Vector3(
-                transform.position.x,
-                transform.position.y,
-                otherCity.position.z + cityLength
-            );
+            // Check THIS city only
+            if (playerCar.position.z > transform.position.z + cityLength / 2f + 10f)
+            {
+                transform.position = new Vector3(
+                    transform.position.x,
+                    transform.position.y,
+                    otherCity.position.z + cityLength
+                );
+            }
         }
     }
 }
